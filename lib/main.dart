@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   runApp(const MixcomPosApp());
@@ -22,12 +24,25 @@ class MixcomPosApp extends StatelessWidget {
   }
 }
 
+// 1. Data Models (JSON Encode / Decode ஆதரவுடன்)
 class Product {
   final String id;
   final String name;
   final double price;
 
   const Product({required this.id, required this.name, required this.price});
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'price': price,
+      };
+
+  factory Product.fromJson(Map<String, dynamic> json) => Product(
+        id: json['id'] as String,
+        name: json['name'] as String,
+        price: (json['price'] as num).toDouble(),
+      );
 }
 
 class CartItem {
@@ -37,6 +52,16 @@ class CartItem {
   const CartItem({required this.product, required this.quantity});
 
   double get subtotal => product.price * quantity;
+
+  Map<String, dynamic> toJson() => {
+        'product': product.toJson(),
+        'quantity': quantity,
+      };
+
+  factory CartItem.fromJson(Map<String, dynamic> json) => CartItem(
+        product: Product.fromJson(Map<String, dynamic>.from(json['product'] as Map)),
+        quantity: json['quantity'] as int,
+      );
 }
 
 class BillRecord {
@@ -66,8 +91,32 @@ class BillRecord {
       isSynced: isSynced ?? this.isSynced,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'billNumber': billNumber,
+        'items': items.map((e) => e.toJson()).toList(),
+        'totalAmount': totalAmount,
+        'paymentMode': paymentMode,
+        'createdAt': createdAt,
+        'isSynced': isSynced,
+      };
+
+  factory BillRecord.fromJson(Map<String, dynamic> json) {
+    final rawItems = (json['items'] as List? ?? []);
+    return BillRecord(
+      billNumber: json['billNumber'] as String,
+      items: rawItems
+          .map((e) => CartItem.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      totalAmount: (json['totalAmount'] as num).toDouble(),
+      paymentMode: json['paymentMode'] as String,
+      createdAt: json['createdAt'] as String,
+      isSynced: json['isSynced'] as bool? ?? false,
+    );
+  }
 }
 
+// 2. Main POS Screen
 class PosBillingScreen extends StatefulWidget {
   const PosBillingScreen({super.key});
 
@@ -76,6 +125,10 @@ class PosBillingScreen extends StatefulWidget {
 }
 
 class _PosBillingScreenState extends State<PosBillingScreen> {
+  static const String _storageBillsKey = 'mixcom_pos_bills_v1';
+  static const String _storageCounterKey = 'mixcom_pos_bill_counter_v1';
+  static const String _storageOnlineKey = 'mixcom_pos_is_online_v1';
+
   final List<Product> _products = const [
     Product(id: 'P1', name: 'Tea / டீ', price: 15.0),
     Product(id: 'P2', name: 'Coffee / காபி', price: 20.0),
@@ -85,14 +138,75 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
     Product(id: 'P6', name: 'Lamination', price: 30.0),
   ];
 
-  int _selectedTab = 0;
+  int _selectedTab = 0; // 0 = Billing, 1 = History
   bool _isOnline = false;
   bool _isSyncing = false;
+  bool _isLoadingStorage = true;
 
   final Map<String, int> _cart = {};
   String _selectedPayment = 'Cash';
   final List<BillRecord> _savedBills = [];
   int _billCounter = 101;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSavedData();
+  }
+
+  // 3. ஆப் / வெப்சைட் திறக்கும்போது Local Storage-லிருந்து பில்களைப் படிப்பது
+  Future<void> _loadSavedData() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedOnline = prefs.getBool(_storageOnlineKey) ?? false;
+      final savedCounter = prefs.getInt(_storageCounterKey) ?? 101;
+      final rawBillsJson = prefs.getString(_storageBillsKey);
+
+      final loadedBills = <BillRecord>[];
+      if (rawBillsJson != null && rawBillsJson.isNotEmpty) {
+        final decoded = jsonDecode(rawBillsJson) as List;
+        for (final item in decoded) {
+          loadedBills.add(
+            BillRecord.fromJson(Map<String, dynamic>.from(item as Map)),
+          );
+        }
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _isOnline = savedOnline;
+        _billCounter = savedCounter;
+        _savedBills
+          ..clear()
+          ..addAll(loadedBills);
+        _isLoadingStorage = false;
+      });
+
+      if (_isOnline) {
+        _syncPendingBills();
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isLoadingStorage = false;
+      });
+    }
+  }
+
+  // 4. ஒவ்வொரு மாற்றமும் Local Storage-ல் சேமிப்பது
+  Future<void> _persistData() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final encodedBills = jsonEncode(
+        _savedBills.map((b) => b.toJson()).toList(),
+      );
+      await prefs.setString(_storageBillsKey, encodedBills);
+      await prefs.setInt(_storageCounterKey, _billCounter);
+      await prefs.setBool(_storageOnlineKey, _isOnline);
+    } catch (_) {
+      // Storage error handled gracefully
+    }
+  }
 
   List<CartItem> get _cartItems {
     final list = <CartItem>[];
@@ -137,7 +251,7 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
     return '$day/$month/${now.year} $hour12:$minute $period';
   }
 
-  void _saveBill() {
+  Future<void> _saveBill() async {
     final items = _cartItems;
     if (items.isEmpty) return;
 
@@ -147,7 +261,7 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
       totalAmount: _grandTotal,
       paymentMode: _selectedPayment,
       createdAt: _formatCurrentTime(),
-      isSynced: false,
+      isSynced: false, // முதலில் Local-ல் சேமிக்கும்போது false
     );
 
     setState(() {
@@ -156,13 +270,17 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
       _cart.clear();
     });
 
+    await _persistData();
+
+    if (!mounted) return;
     _showReceiptDialog(newBill);
 
     if (_isOnline) {
-      _syncPendingBills();
+      await _syncPendingBills();
     }
   }
 
+  // 5. Auto-Sync Logic: Online வந்ததும் isSynced = true ஆக மாற்றி Local Storage-லும் அப்டேட் செய்யும்
   Future<void> _syncPendingBills() async {
     if (!_isOnline || _isSyncing) return;
     final hasPending = _savedBills.any((b) => !b.isSynced);
@@ -172,6 +290,7 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
       _isSyncing = true;
     });
 
+    // இங்கே தான் உண்மையான Supabase REST / HTTP Sync நடக்கும்
     await Future.delayed(const Duration(milliseconds: 1500));
 
     if (!mounted) return;
@@ -183,6 +302,8 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
       }
       _isSyncing = false;
     });
+
+    await _persistData();
   }
 
   void _showReceiptDialog(BillRecord bill) {
@@ -266,12 +387,13 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
               ),
               Switch(
                 value: _isOnline,
-                onChanged: (val) {
+                onChanged: (val) async {
                   setState(() {
                     _isOnline = val;
                   });
+                  await _persistData();
                   if (val) {
-                    _syncPendingBills();
+                    await _syncPendingBills();
                   }
                 },
               ),
@@ -279,60 +401,62 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
           ),
         ],
       ),
-      body: Column(
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: InkWell(
-                  onTap: () => setState(() => _selectedTab = 0),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    decoration: BoxDecoration(
-                      border: Border(
-                        bottom: BorderSide(
-                          color: _selectedTab == 0 ? Colors.indigo : Colors.transparent,
-                          width: 2.5,
+      body: _isLoadingStorage
+          ? const Center(child: CircularProgressIndicator())
+          : Column(
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => setState(() => _selectedTab = 0),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          decoration: BoxDecoration(
+                            border: Border(
+                              bottom: BorderSide(
+                                color: _selectedTab == 0 ? Colors.indigo : Colors.transparent,
+                                width: 2.5,
+                              ),
+                            ),
+                          ),
+                          child: const Center(
+                            child: Text('New Bill', style: TextStyle(fontWeight: FontWeight.bold)),
+                          ),
                         ),
                       ),
                     ),
-                    child: const Center(
-                      child: Text('New Bill', style: TextStyle(fontWeight: FontWeight.bold)),
-                    ),
-                  ),
-                ),
-              ),
-              Expanded(
-                child: InkWell(
-                  onTap: () => setState(() => _selectedTab = 1),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    decoration: BoxDecoration(
-                      border: Border(
-                        bottom: BorderSide(
-                          color: _selectedTab == 1 ? Colors.indigo : Colors.transparent,
-                          width: 2.5,
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => setState(() => _selectedTab = 1),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          decoration: BoxDecoration(
+                            border: Border(
+                              bottom: BorderSide(
+                                color: _selectedTab == 1 ? Colors.indigo : Colors.transparent,
+                                width: 2.5,
+                              ),
+                            ),
+                          ),
+                          child: Center(
+                            child: Text(
+                              pendingCount > 0
+                                  ? 'History (${_savedBills.length}) • $pendingCount Pending'
+                                  : 'History (${_savedBills.length})',
+                              style: const TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                    child: Center(
-                      child: Text(
-                        pendingCount > 0
-                            ? 'History (${_savedBills.length}) • $pendingCount Pending'
-                            : 'History (${_savedBills.length})',
-                        style: const TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                  ),
+                  ],
                 ),
-              ),
-            ],
-          ),
-          Expanded(
-            child: _selectedTab == 0 ? _buildBillingTab() : _buildHistoryTab(),
-          ),
-        ],
-      ),
+                Expanded(
+                  child: _selectedTab == 0 ? _buildBillingTab() : _buildHistoryTab(),
+                ),
+              ],
+            ),
     );
   }
 
