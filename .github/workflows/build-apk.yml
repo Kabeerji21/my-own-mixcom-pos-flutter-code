@@ -35,30 +35,42 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Update AGP, Kotlin and Gradle versions
+      - name: Update AGP, Kotlin and Gradle versions reliably
         run: |
-          AGP_VER="8.3.0"
-          KOTLIN_VER="2.1.0"
-          GRADLE_VER="8.7"
+          python3 - << 'EOF'
+          import pathlib, re
 
-          if [ -f "android/settings.gradle.kts" ]; then
-            sed -i -E "s/(id\(\"com\.android\.application\"\) version \")[^\"]+(\")/\1${AGP_VER}\2/g" android/settings.gradle.kts
-            sed -i -E "s/(id\(\"org\.jetbrains\.kotlin\.android\"\) version \")[^\"]+(\")/\1${KOTLIN_VER}\2/g" android/settings.gradle.kts
-          fi
+          agp_ver = "8.3.0"
+          kotlin_ver = "2.1.0"
+          gradle_ver = "8.7"
 
-          if [ -f "android/settings.gradle" ]; then
-            sed -i -E "s/(id ['\"]com\.android\.application['\"] version ['\"])[^'\"]+(['\"])/\1${AGP_VER}\2/g" android/settings.gradle
-            sed -i -E "s/(id ['\"]org\.jetbrains\.kotlin\.android['\"] version ['\"])[^'\"]+(['\"])/\1${KOTLIN_VER}\2/g" android/settings.gradle
-          fi
+          android_dir = pathlib.Path("android")
 
-          if [ -f "android/build.gradle" ]; then
-            sed -i -E "s/(com\.android\.tools\.build:gradle:)[^'\"]+(['\"])/\1${AGP_VER}\2/g" android/build.gradle
-            sed -i -E "s/(ext\.kotlin_version\s*=\s*['\"])[^'\"]+(['\"])/\1${KOTLIN_VER}\2/g" android/build.gradle
-          fi
+          for name in ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"]:
+              f = android_dir / name
+              if f.exists():
+                  text = f.read_text(encoding="utf-8")
+                  # Kotlin plugin / ext version replacements
+                  text = re.sub(r'(id\s*\(\s*["\']org\.jetbrains\.kotlin\.android["\']\s*\)\s*version\s*["\'])[^"\']+(["\'])', rf'\g<1>{kotlin_ver}\g<2>', text)
+                  text = re.sub(r'(id\s+["\']org\.jetbrains\.kotlin\.android["\']\s+version\s+["\'])[^"\']+(["\'])', rf'\g<1>{kotlin_ver}\g<2>', text)
+                  text = re.sub(r'(ext\.kotlin_version\s*=\s*["\'])[^"\']+(["\'])', rf'\g<1>{kotlin_ver}\g<2>', text)
+                  text = re.sub(r'(org\.jetbrains\.kotlin:kotlin-gradle-plugin:)[^"\']+(["\'])', rf'\g<1>{kotlin_ver}\g<2>', text)
 
-          if [ -f "android/gradle/wrapper/gradle-wrapper.properties" ]; then
-            sed -i -E "s|(distributionUrl=.*gradle-)[^-]+(-all\.zip)|\1${GRADLE_VER}\2|g" android/gradle/wrapper/gradle-wrapper.properties
-          fi
+                  # AGP version replacements
+                  text = re.sub(r'(id\s*\(\s*["\']com\.android\.application["\']\s*\)\s*version\s*["\'])[^"\']+(["\'])', rf'\g<1>{agp_ver}\g<2>', text)
+                  text = re.sub(r'(id\s+["\']com\.android\.application["\']\s+version\s+["\'])[^"\']+(["\'])', rf'\g<1>{agp_ver}\g<2>', text)
+                  text = re.sub(r'(com\.android\.tools\.build:gradle:)[^"\']+(["\'])', rf'\g<1>{agp_ver}\g<2>', text)
+
+                  f.write_text(text, encoding="utf-8")
+                  print(f"Updated {f}")
+
+          wrapper_props = android_dir / "gradle" / "wrapper" / "gradle-wrapper.properties"
+          if wrapper_props.exists():
+              wtext = wrapper_props.read_text(encoding="utf-8")
+              wtext = re.sub(r'(distributionUrl=.*gradle-)[^-]+(-all\.zip)', rf'\g<1>{gradle_ver}\g<2>', wtext)
+              wrapper_props.write_text(wtext, encoding="utf-8")
+              print(f"Updated {wrapper_props}")
+          EOF
 
       - name: Build Release APK
         run: flutter build apk --release
