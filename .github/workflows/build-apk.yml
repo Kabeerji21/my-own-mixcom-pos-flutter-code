@@ -35,17 +35,29 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Update Kotlin Gradle Plugin version
+      - name: Update AGP, Kotlin and Gradle versions
         run: |
+          AGP_VER="8.3.0"
           KOTLIN_VER="2.1.0"
+          GRADLE_VER="8.7"
+
           if [ -f "android/settings.gradle.kts" ]; then
+            sed -i -E "s/(id\(\"com\.android\.application\"\) version \")[^\"]+(\")/\1${AGP_VER}\2/g" android/settings.gradle.kts
             sed -i -E "s/(id\(\"org\.jetbrains\.kotlin\.android\"\) version \")[^\"]+(\")/\1${KOTLIN_VER}\2/g" android/settings.gradle.kts
           fi
+
           if [ -f "android/settings.gradle" ]; then
+            sed -i -E "s/(id ['\"]com\.android\.application['\"] version ['\"])[^'\"]+(['\"])/\1${AGP_VER}\2/g" android/settings.gradle
             sed -i -E "s/(id ['\"]org\.jetbrains\.kotlin\.android['\"] version ['\"])[^'\"]+(['\"])/\1${KOTLIN_VER}\2/g" android/settings.gradle
           fi
+
           if [ -f "android/build.gradle" ]; then
+            sed -i -E "s/(com\.android\.tools\.build:gradle:)[^'\"]+(['\"])/\1${AGP_VER}\2/g" android/build.gradle
             sed -i -E "s/(ext\.kotlin_version\s*=\s*['\"])[^'\"]+(['\"])/\1${KOTLIN_VER}\2/g" android/build.gradle
+          fi
+
+          if [ -f "android/gradle/wrapper/gradle-wrapper.properties" ]; then
+            sed -i -E "s|(distributionUrl=.*gradle-)[^-]+(-all\.zip)|\1${GRADLE_VER}\2|g" android/gradle/wrapper/gradle-wrapper.properties
           fi
 
       - name: Build Release APK
