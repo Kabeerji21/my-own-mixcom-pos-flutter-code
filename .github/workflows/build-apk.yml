@@ -35,7 +35,7 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Update AGP, Kotlin and Gradle versions reliably
+      - name: Force update Kotlin and AGP in Gradle files
         run: |
           python3 - << 'EOF'
           import pathlib, re
@@ -46,30 +46,59 @@ jobs:
 
           android_dir = pathlib.Path("android")
 
-          for name in ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"]:
-              f = android_dir / name
-              if f.exists():
-                  text = f.read_text(encoding="utf-8")
-                  # Kotlin plugin / ext version replacements
-                  text = re.sub(r'(id\s*\(\s*["\']org\.jetbrains\.kotlin\.android["\']\s*\)\s*version\s*["\'])[^"\']+(["\'])', rf'\g<1>{kotlin_ver}\g<2>', text)
-                  text = re.sub(r'(id\s+["\']org\.jetbrains\.kotlin\.android["\']\s+version\s+["\'])[^"\']+(["\'])', rf'\g<1>{kotlin_ver}\g<2>', text)
-                  text = re.sub(r'(ext\.kotlin_version\s*=\s*["\'])[^"\']+(["\'])', rf'\g<1>{kotlin_ver}\g<2>', text)
-                  text = re.sub(r'(org\.jetbrains\.kotlin:kotlin-gradle-plugin:)[^"\']+(["\'])', rf'\g<1>{kotlin_ver}\g<2>', text)
+          for path in android_dir.rglob("*"):
+              if path.name in ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"]:
+                  original = path.read_text(encoding="utf-8")
+                  text = original
 
-                  # AGP version replacements
-                  text = re.sub(r'(id\s*\(\s*["\']com\.android\.application["\']\s*\)\s*version\s*["\'])[^"\']+(["\'])', rf'\g<1>{agp_ver}\g<2>', text)
-                  text = re.sub(r'(id\s+["\']com\.android\.application["\']\s+version\s+["\'])[^"\']+(["\'])', rf'\g<1>{agp_ver}\g<2>', text)
-                  text = re.sub(r'(com\.android\.tools\.build:gradle:)[^"\']+(["\'])', rf'\g<1>{agp_ver}\g<2>', text)
+                  # Replace any kotlin.android version (with or without apply false)
+                  text = re.sub(
+                      r'(org\.jetbrains\.kotlin\.android["\']?\s*\)?\s*version\s*["\'])([^"\']+)(["\'])',
+                      rf'\g<1>{kotlin_ver}\g<3>',
+                      text,
+                  )
+                  # Replace ext.kotlin_version = '...'
+                  text = re.sub(
+                      r'(ext\.kotlin_version\s*=\s*["\'])([^"\']+)(["\'])',
+                      rf'\g<1>{kotlin_ver}\g<3>',
+                      text,
+                  )
+                  # Replace kotlin-gradle-plugin classpath
+                  text = re.sub(
+                      r'(org\.jetbrains\.kotlin:kotlin-gradle-plugin:)([^\s"\']+)',
+                      rf'\g<1>{kotlin_ver}',
+                      text,
+                  )
 
-                  f.write_text(text, encoding="utf-8")
-                  print(f"Updated {f}")
+                  # Replace com.android.application version
+                  text = re.sub(
+                      r'(com\.android\.application["\']?\s*\)?\s*version\s*["\'])([^"\']+)(["\'])',
+                      rf'\g<1>{agp_ver}\g<3>',
+                      text,
+                  )
+                  # Replace AGP classpath
+                  text = re.sub(
+                      r'(com\.android\.tools\.build:gradle:)([^\s"\']+)',
+                      rf'\g<1>{agp_ver}',
+                      text,
+                  )
+
+                  if text != original:
+                      path.write_text(text, encoding="utf-8")
+                      print(f"Modified: {path}")
+                  else:
+                      print(f"Checked (no match): {path}")
 
           wrapper_props = android_dir / "gradle" / "wrapper" / "gradle-wrapper.properties"
           if wrapper_props.exists():
-              wtext = wrapper_props.read_text(encoding="utf-8")
-              wtext = re.sub(r'(distributionUrl=.*gradle-)[^-]+(-all\.zip)', rf'\g<1>{gradle_ver}\g<2>', wtext)
-              wrapper_props.write_text(wtext, encoding="utf-8")
-              print(f"Updated {wrapper_props}")
+              w_orig = wrapper_props.read_text(encoding="utf-8")
+              w_new = re.sub(
+                  r'(distributionUrl=.*gradle-)[^-]+(-all\.zip)',
+                  rf'\g<1>{gradle_ver}\g<2>',
+                  w_orig,
+              )
+              wrapper_props.write_text(w_new, encoding="utf-8")
+              print(f"Updated wrapper: {wrapper_props}")
           EOF
 
       - name: Build Release APK
