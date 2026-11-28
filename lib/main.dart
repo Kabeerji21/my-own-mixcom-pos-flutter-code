@@ -80,6 +80,54 @@ class Product {
       );
 }
 
+class CustomerAccount {
+  final String id;
+  final String name;
+  final String phone;
+  final double totalPurchases;
+  final double balanceDue; // கடன் / பாக்கித் தொகை
+
+  const CustomerAccount({
+    required this.id,
+    required this.name,
+    required this.phone,
+    this.totalPurchases = 0.0,
+    this.balanceDue = 0.0,
+  });
+
+  CustomerAccount copyWith({
+    String? id,
+    String? name,
+    String? phone,
+    double? totalPurchases,
+    double? balanceDue,
+  }) {
+    return CustomerAccount(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      phone: phone ?? this.phone,
+      totalPurchases: totalPurchases ?? this.totalPurchases,
+      balanceDue: balanceDue ?? this.balanceDue,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'phone': phone,
+        'totalPurchases': totalPurchases,
+        'balanceDue': balanceDue,
+      };
+
+  factory CustomerAccount.fromJson(Map<String, dynamic> json) => CustomerAccount(
+        id: json['id'] as String,
+        name: json['name'] as String,
+        phone: json['phone'] as String? ?? '',
+        totalPurchases: (json['totalPurchases'] as num?)?.toDouble() ?? 0.0,
+        balanceDue: (json['balanceDue'] as num?)?.toDouble() ?? 0.0,
+      );
+}
+
 class CartItem {
   final Product product;
   final int quantity;
@@ -101,14 +149,18 @@ class CartItem {
 
 class BillRecord {
   final String billNumber;
+  final String? customerId;
+  final String customerName;
   final List<CartItem> items;
   final double totalAmount;
-  final String paymentMode;
+  final String paymentMode; // Cash, UPI / QR, Card, Credit (Due)
   final String createdAt;
   final bool isSynced;
 
   const BillRecord({
     required this.billNumber,
+    this.customerId,
+    required this.customerName,
     required this.items,
     required this.totalAmount,
     required this.paymentMode,
@@ -119,6 +171,8 @@ class BillRecord {
   BillRecord copyWith({bool? isSynced}) {
     return BillRecord(
       billNumber: billNumber,
+      customerId: customerId,
+      customerName: customerName,
       items: items,
       totalAmount: totalAmount,
       paymentMode: paymentMode,
@@ -129,6 +183,8 @@ class BillRecord {
 
   Map<String, dynamic> toJson() => {
         'billNumber': billNumber,
+        'customerId': customerId,
+        'customerName': customerName,
         'items': items.map((e) => e.toJson()).toList(),
         'totalAmount': totalAmount,
         'paymentMode': paymentMode,
@@ -140,6 +196,8 @@ class BillRecord {
     final rawItems = (json['items'] as List? ?? []);
     return BillRecord(
       billNumber: json['billNumber'] as String,
+      customerId: json['customerId'] as String?,
+      customerName: json['customerName'] as String? ?? 'Walk-in Customer',
       items: rawItems
           .map((e) => CartItem.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList(),
@@ -200,10 +258,11 @@ class PosBillingScreen extends StatefulWidget {
 }
 
 class _PosBillingScreenState extends State<PosBillingScreen> {
-  static const String _storageProductsKey = 'mixcom_pos_products_v2';
-  static const String _storageBillsKey = 'mixcom_pos_bills_v2';
-  static const String _storageCounterKey = 'mixcom_pos_bill_counter_v2';
-  static const String _storageOnlineKey = 'mixcom_pos_is_online_v2';
+  static const String _storageProductsKey = 'mixcom_pos_products_v3';
+  static const String _storageCustomersKey = 'mixcom_pos_customers_v3';
+  static const String _storageBillsKey = 'mixcom_pos_bills_v3';
+  static const String _storageCounterKey = 'mixcom_pos_bill_counter_v3';
+  static const String _storageOnlineKey = 'mixcom_pos_is_online_v3';
 
   static const List<String> _categories = [
     'All',
@@ -225,15 +284,19 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
   final ImagePicker _picker = ImagePicker();
   final TextEditingController _searchController = TextEditingController();
 
-  int _selectedTab = 0; // 0 = Billing, 1 = Items Manager, 2 = History
+  // 0 = Counter Bill, 1 = Customers & Sales, 2 = Items, 3 = History
+  int _selectedTab = 0;
   String _selectedCategory = 'All';
   String _searchQuery = '';
+  String? _historyCustomerFilterId;
 
   bool _isOnline = false;
   bool _isSyncing = false;
   bool _isLoadingStorage = true;
 
   List<Product> _products = List.of(_defaultProducts);
+  final List<CustomerAccount> _customers = [];
+  String? _selectedCustomerId; // null = Walk-in Customer
   final Map<String, int> _cart = {};
   String _selectedPayment = 'Cash';
   final List<BillRecord> _savedBills = [];
@@ -257,6 +320,7 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
       final savedOnline = prefs.getBool(_storageOnlineKey) ?? false;
       final savedCounter = prefs.getInt(_storageCounterKey) ?? 101;
       final rawProductsJson = prefs.getString(_storageProductsKey);
+      final rawCustomersJson = prefs.getString(_storageCustomersKey);
       final rawBillsJson = prefs.getString(_storageBillsKey);
 
       final loadedProducts = <Product>[];
@@ -265,6 +329,16 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
         for (final item in decoded) {
           loadedProducts.add(
             Product.fromJson(Map<String, dynamic>.from(item as Map)),
+          );
+        }
+      }
+
+      final loadedCustomers = <CustomerAccount>[];
+      if (rawCustomersJson != null && rawCustomersJson.isNotEmpty) {
+        final decoded = jsonDecode(rawCustomersJson) as List;
+        for (final item in decoded) {
+          loadedCustomers.add(
+            CustomerAccount.fromJson(Map<String, dynamic>.from(item as Map)),
           );
         }
       }
@@ -284,6 +358,9 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
         _isOnline = savedOnline;
         _billCounter = savedCounter;
         _products = loadedProducts.isNotEmpty ? loadedProducts : List.of(_defaultProducts);
+        _customers
+          ..clear()
+          ..addAll(loadedCustomers);
         _savedBills
           ..clear()
           ..addAll(loadedBills);
@@ -309,12 +386,25 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
         jsonEncode(_products.map((p) => p.toJson()).toList()),
       );
       await prefs.setString(
+        _storageCustomersKey,
+        jsonEncode(_customers.map((c) => c.toJson()).toList()),
+      );
+      await prefs.setString(
         _storageBillsKey,
         jsonEncode(_savedBills.map((b) => b.toJson()).toList()),
       );
       await prefs.setInt(_storageCounterKey, _billCounter);
       await prefs.setBool(_storageOnlineKey, _isOnline);
     } catch (_) {}
+  }
+
+  CustomerAccount? get _selectedCustomer {
+    if (_selectedCustomerId == null) return null;
+    try {
+      return _customers.firstWhere((c) => c.id == _selectedCustomerId);
+    } catch (_) {
+      return null;
+    }
   }
 
   List<Product> get _filteredProducts {
@@ -359,6 +449,156 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
         _cart.remove(productId);
       }
     });
+  }
+
+  // Customer Account Add / Edit Dialog
+  Future<void> _openCustomerEditor({CustomerAccount? existing}) async {
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final phoneCtrl = TextEditingController(text: existing?.phone ?? '');
+    final dueCtrl = TextEditingController(
+      text: existing != null && existing.balanceDue > 0
+          ? existing.balanceDue.toStringAsFixed(0)
+          : '',
+    );
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(existing == null ? 'New Customer Account' : 'Edit Customer'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Customer Name',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: phoneCtrl,
+                keyboardType: TextInputType.phone,
+                decoration: const InputDecoration(
+                  labelText: 'Phone Number',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: dueCtrl,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                  labelText: 'Opening Balance Due / Credit (₹)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              final name = nameCtrl.text.trim();
+              if (name.isEmpty) return;
+              final phone = phoneCtrl.text.trim();
+              final due = double.tryParse(dueCtrl.text.trim()) ?? 0.0;
+
+              setState(() {
+                if (existing == null) {
+                  final created = CustomerAccount(
+                    id: 'C${DateTime.now().millisecondsSinceEpoch}',
+                    name: name,
+                    phone: phone,
+                    totalPurchases: 0.0,
+                    balanceDue: due < 0 ? 0.0 : due,
+                  );
+                  _customers.insert(0, created);
+                  _selectedCustomerId = created.id;
+                } else {
+                  final idx = _customers.indexWhere((c) => c.id == existing.id);
+                  if (idx != -1) {
+                    _customers[idx] = existing.copyWith(
+                      name: name,
+                      phone: phone,
+                      balanceDue: due < 0 ? 0.0 : due,
+                    );
+                  }
+                }
+              });
+
+              await _persistData();
+              if (ctx.mounted) Navigator.of(ctx).pop();
+            },
+            child: const Text('Save Account'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Record Credit Payment / Settle Balance
+  Future<void> _openCollectPaymentDialog(CustomerAccount customer) async {
+    final amountCtrl = TextEditingController(
+      text: customer.balanceDue > 0 ? customer.balanceDue.toStringAsFixed(0) : '',
+    );
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Collect Payment • ${customer.name}'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Current Balance Due: ₹${customer.balanceDue.toStringAsFixed(2)}',
+              style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: amountCtrl,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(
+                labelText: 'Amount Received (₹)',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              final paid = double.tryParse(amountCtrl.text.trim()) ?? 0.0;
+              if (paid <= 0) return;
+
+              final idx = _customers.indexWhere((c) => c.id == customer.id);
+              if (idx != -1) {
+                final updatedDue = (_customers[idx].balanceDue - paid);
+                setState(() {
+                  _customers[idx] = _customers[idx].copyWith(
+                    balanceDue: updatedDue < 0 ? 0.0 : updatedDue,
+                  );
+                });
+                await _persistData();
+              }
+
+              if (ctx.mounted) Navigator.of(ctx).pop();
+            },
+            child: const Text('Update Balance'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _openProductEditor({Product? existing}) async {
@@ -444,7 +684,7 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
                   TextField(
                     controller: nameCtrl,
                     decoration: const InputDecoration(
-                      labelText: 'Item Name (e.g. Masala Tea / டீ)',
+                      labelText: 'Item Name',
                       border: OutlineInputBorder(),
                     ),
                   ),
@@ -550,10 +790,25 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
     final items = _cartItems;
     if (items.isEmpty) return;
 
+    // Credit (Due) payment mode requires a registered customer account
+    if (_selectedPayment == 'Credit (Due)' && _selectedCustomer == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please select a Customer Account for Credit (Due) bills.'),
+        ),
+      );
+      return;
+    }
+
+    final activeCustomer = _selectedCustomer;
+    final billTotal = _grandTotal;
+
     final newBill = BillRecord(
       billNumber: 'BILL-$_billCounter',
+      customerId: activeCustomer?.id,
+      customerName: activeCustomer?.name ?? 'Walk-in Customer',
       items: List.unmodifiable(items),
-      totalAmount: _grandTotal,
+      totalAmount: billTotal,
       paymentMode: _selectedPayment,
       createdAt: _formatCurrentTime(),
       isSynced: false,
@@ -563,6 +818,17 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
       _savedBills.insert(0, newBill);
       _billCounter++;
       _cart.clear();
+
+      if (activeCustomer != null) {
+        final cIdx = _customers.indexWhere((c) => c.id == activeCustomer.id);
+        if (cIdx != -1) {
+          final addedDue = _selectedPayment == 'Credit (Due)' ? billTotal : 0.0;
+          _customers[cIdx] = _customers[cIdx].copyWith(
+            totalPurchases: _customers[cIdx].totalPurchases + billTotal,
+            balanceDue: _customers[cIdx].balanceDue + addedDue,
+          );
+        }
+      }
     });
 
     await _persistData();
@@ -610,6 +876,7 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
                 'MiXCOM POS Counter',
                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
               ),
+              Text('Customer: ${bill.customerName}', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
               Text('Date: ${bill.createdAt}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
               Text('Payment: ${bill.paymentMode}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
               const Divider(height: 16),
@@ -654,7 +921,8 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
   @override
   Widget build(BuildContext context) {
     final pendingCount = _savedBills.where((b) => !b.isSynced).length;
-    final todaySales = _savedBills.fold(0.0, (sum, b) => sum + b.totalAmount);
+    final totalSales = _savedBills.fold(0.0, (sum, b) => sum + b.totalAmount);
+    final totalCustomerDue = _customers.fold(0.0, (sum, c) => sum + c.balanceDue);
 
     return Scaffold(
       appBar: AppBar(
@@ -739,24 +1007,22 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
           ? const Center(child: CircularProgressIndicator())
           : Column(
               children: [
-                // Top Navigation Tabs
                 Container(
                   color: Colors.white,
                   child: Row(
                     children: [
-                      _buildNavTab(0, 'Counter Bill'),
-                      _buildNavTab(1, 'Items (${_products.length})'),
+                      _buildNavTab(0, 'Bill'),
+                      _buildNavTab(1, 'Customers (${_customers.length})'),
+                      _buildNavTab(2, 'Items (${_products.length})'),
                       _buildNavTab(
-                        2,
+                        3,
                         pendingCount > 0
-                            ? 'History (${_savedBills.length}) • $pendingCount'
-                            : 'History (${_savedBills.length})',
+                            ? 'Sales (${_savedBills.length})•$pendingCount'
+                            : 'Sales (${_savedBills.length})',
                       ),
                     ],
                   ),
                 ),
-
-                // Quick Summary Strip
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -765,31 +1031,32 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text(
-                        'Total Sales: ₹${todaySales.toStringAsFixed(2)}',
+                        'Total Sales: ₹${totalSales.toStringAsFixed(2)}',
                         style: const TextStyle(
                           fontWeight: FontWeight.bold,
-                          fontSize: 13,
+                          fontSize: 12.5,
                           color: Color(0xFF1E3A8A),
                         ),
                       ),
                       Text(
-                        'Pending Sync: $pendingCount',
+                        'Customer Due: ₹${totalCustomerDue.toStringAsFixed(2)}',
                         style: TextStyle(
-                          fontWeight: FontWeight.w600,
+                          fontWeight: FontWeight.bold,
                           fontSize: 12.5,
-                          color: pendingCount > 0 ? Colors.deepOrange[800] : Colors.green[800],
+                          color: totalCustomerDue > 0 ? Colors.red[800] : Colors.green[800],
                         ),
                       ),
                     ],
                   ),
                 ),
-
                 Expanded(
                   child: _selectedTab == 0
                       ? _buildBillingTab()
                       : _selectedTab == 1
-                          ? _buildItemsManagerTab()
-                          : _buildHistoryTab(),
+                          ? _buildCustomersTab()
+                          : _selectedTab == 2
+                              ? _buildItemsManagerTab()
+                              : _buildSalesHistoryTab(),
                 ),
               ],
             ),
@@ -818,7 +1085,7 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontWeight: FontWeight.bold,
-                fontSize: 13.5,
+                fontSize: 12.5,
                 color: active ? const Color(0xFF1E3A8A) : Colors.black54,
               ),
             ),
@@ -835,6 +1102,54 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
       padding: const EdgeInsets.all(12),
       child: Column(
         children: [
+          // Customer Account Selector Bar
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.grey.shade300),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.person_outline, color: Color(0xFF1E3A8A)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String?>(
+                      isExpanded: true,
+                      value: _selectedCustomerId,
+                      items: [
+                        const DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text('Walk-in Customer'),
+                        ),
+                        ..._customers.map(
+                          (c) => DropdownMenuItem<String?>(
+                            value: c.id,
+                            child: Text(
+                              c.balanceDue > 0
+                                  ? '${c.name} (Due: ₹${c.balanceDue.toStringAsFixed(0)})'
+                                  : c.name,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ],
+                      onChanged: (val) => setState(() => _selectedCustomerId = val),
+                    ),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () => _openCustomerEditor(),
+                  icon: const Icon(Icons.person_add_alt_1, size: 18),
+                  label: const Text('Add'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+
           // Search Input
           TextField(
             controller: _searchController,
@@ -960,19 +1275,22 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
           ),
           const SizedBox(height: 8),
 
-          // Payment Mode Selector
-          Row(
-            children: ['Cash', 'UPI / QR', 'Card'].map((mode) {
-              final selected = _selectedPayment == mode;
-              return Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: ChoiceChip(
-                  label: Text(mode),
-                  selected: selected,
-                  onSelected: (_) => setState(() => _selectedPayment = mode),
-                ),
-              );
-            }).toList(),
+          // Payment Mode Selector (including Credit / Due)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: ['Cash', 'UPI / QR', 'Card', 'Credit (Due)'].map((mode) {
+                final selected = _selectedPayment == mode;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: Text(mode),
+                    selected: selected,
+                    onSelected: (_) => setState(() => _selectedPayment = mode),
+                  ),
+                );
+              }).toList(),
+            ),
           ),
           const SizedBox(height: 8),
 
@@ -988,9 +1306,9 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'GRAND TOTAL',
-                        style: TextStyle(fontSize: 11, color: Colors.white70, letterSpacing: 0.6),
+                      Text(
+                        'GRAND TOTAL • ${_selectedCustomer?.name ?? 'Walk-in'}',
+                        style: const TextStyle(fontSize: 11, color: Colors.white70),
                       ),
                       Text(
                         '₹${_grandTotal.toStringAsFixed(2)}',
@@ -1015,6 +1333,123 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
                 ],
               ),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCustomersTab() {
+    return Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Customer Accounts & Credit',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              ),
+              ElevatedButton.icon(
+                onPressed: () => _openCustomerEditor(),
+                icon: const Icon(Icons.person_add),
+                label: const Text('Add Customer'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Expanded(
+            child: _customers.isEmpty
+                ? const Center(
+                    child: Text(
+                      'No customer accounts yet. Tap "Add Customer" to create one.',
+                      style: TextStyle(color: Colors.grey),
+                    ),
+                  )
+                : ListView.separated(
+                    itemCount: _customers.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (context, index) {
+                      final cust = _customers[index];
+                      return Card(
+                        color: Colors.white,
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        cust.name,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 16,
+                                        ),
+                                      ),
+                                      if (cust.phone.isNotEmpty)
+                                        Text(
+                                          cust.phone,
+                                          style: const TextStyle(color: Colors.black54, fontSize: 12.5),
+                                        ),
+                                    ],
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.edit_outlined, color: Color(0xFF1E3A8A)),
+                                    onPressed: () => _openCustomerEditor(existing: cust),
+                                  ),
+                                ],
+                              ),
+                              const Divider(height: 14),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    'Total Sales: ₹${cust.totalPurchases.toStringAsFixed(2)}',
+                                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                                  ),
+                                  Text(
+                                    'Due: ₹${cust.balanceDue.toStringAsFixed(2)}',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 13.5,
+                                      color: cust.balanceDue > 0 ? Colors.red[700] : Colors.green[700],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.end,
+                                children: [
+                                  OutlinedButton(
+                                    onPressed: () {
+                                      setState(() {
+                                        _historyCustomerFilterId = cust.id;
+                                        _selectedTab = 3;
+                                      });
+                                    },
+                                    child: const Text('View Sales'),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  if (cust.balanceDue > 0)
+                                    ElevatedButton(
+                                      onPressed: () => _openCollectPaymentDialog(cust),
+                                      child: const Text('Collect Due'),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
           ),
         ],
       ),
@@ -1078,63 +1513,97 @@ class _PosBillingScreenState extends State<PosBillingScreen> {
     );
   }
 
-  Widget _buildHistoryTab() {
-    if (_savedBills.isEmpty) {
-      return const Center(
-        child: Text('No bills saved yet.', style: TextStyle(color: Colors.grey)),
-      );
-    }
+  Widget _buildSalesHistoryTab() {
+    final filteredBills = _historyCustomerFilterId == null
+        ? _savedBills
+        : _savedBills.where((b) => b.customerId == _historyCustomerFilterId).toList();
 
-    return ListView.separated(
-      padding: const EdgeInsets.all(12),
-      itemCount: _savedBills.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 8),
-      itemBuilder: (context, index) {
-        final bill = _savedBills[index];
-        return Card(
-          color: Colors.white,
-          child: ListTile(
-            onTap: () => _showReceiptDialog(bill),
-            title: Text(bill.billNumber, style: const TextStyle(fontWeight: FontWeight.bold)),
-            subtitle: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('${bill.createdAt} • ${bill.paymentMode}', style: const TextStyle(fontSize: 12)),
-                const SizedBox(height: 4),
-                Row(
-                  children: [
-                    Icon(
-                      bill.isSynced ? Icons.check_circle : Icons.sync,
-                      size: 15,
-                      color: bill.isSynced ? Colors.green[700] : Colors.orange[800],
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      bill.isSynced ? 'Synced to Cloud' : 'Pending Sync (Offline)',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: bill.isSynced ? Colors.green[700] : Colors.orange[800],
-                      ),
-                    ),
-                  ],
+    final filteredSum = filteredBills.fold(0.0, (sum, b) => sum + b.totalAmount);
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Filtered Sales: ₹${filteredSum.toStringAsFixed(2)} (${filteredBills.length} bills)',
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+              ),
+              if (_historyCustomerFilterId != null)
+                TextButton.icon(
+                  onPressed: () => setState(() => _historyCustomerFilterId = null),
+                  icon: const Icon(Icons.filter_alt_off, size: 16),
+                  label: const Text('All Customers'),
                 ),
-              ],
-            ),
-            trailing: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text(
-                  '₹${bill.totalAmount.toStringAsFixed(2)}',
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                ),
-                const Text('Receipt', style: TextStyle(fontSize: 11, color: Color(0xFF1E3A8A))),
-              ],
-            ),
+            ],
           ),
-        );
-      },
+        ),
+        Expanded(
+          child: filteredBills.isEmpty
+              ? const Center(
+                  child: Text('No sales records found.', style: TextStyle(color: Colors.grey)),
+                )
+              : ListView.separated(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: filteredBills.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 8),
+                  itemBuilder: (context, index) {
+                    final bill = filteredBills[index];
+                    return Card(
+                      color: Colors.white,
+                      child: ListTile(
+                        onTap: () => _showReceiptDialog(bill),
+                        title: Text(
+                          '${bill.billNumber} • ${bill.customerName}',
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        subtitle: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${bill.createdAt} • ${bill.paymentMode}',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            const SizedBox(height: 4),
+                            Row(
+                              children: [
+                                Icon(
+                                  bill.isSynced ? Icons.check_circle : Icons.sync,
+                                  size: 15,
+                                  color: bill.isSynced ? Colors.green[700] : Colors.orange[800],
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  bill.isSynced ? 'Synced to Cloud' : 'Pending Sync (Offline)',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: bill.isSynced ? Colors.green[700] : Colors.orange[800],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                        trailing: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Text(
+                              '₹${bill.totalAmount.toStringAsFixed(2)}',
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                            ),
+                            const Text('Receipt', style: TextStyle(fontSize: 11, color: Color(0xFF1E3A8A))),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
     );
   }
 }
